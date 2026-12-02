@@ -13,14 +13,13 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '20'
+          cache: 'npm'
       - name: Install dependencies
         run: npm install
       - name: Build Capacitor Android
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap init Machizukuri com.example.machizukuri --web-dir .
-          npx cap add android
+          npx @capacitor/cli copy android
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
@@ -29,3 +28,4 @@ jobs:
         with:
           name: machizukuri-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+
