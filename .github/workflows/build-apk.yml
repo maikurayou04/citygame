@@ -23,9 +23,11 @@ jobs:
         run: |
           npm install
           npm install @capacitor/core @capacitor/cli @capacitor/android
+      - name: Initialize Capacitor Android
+        run: |
+          npx cap add android --force || true
       - name: Build Capacitor Android
         run: |
-          npx cap add android || npx cap sync android
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
