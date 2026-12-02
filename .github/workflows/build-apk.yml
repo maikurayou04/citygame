@@ -20,12 +20,11 @@ jobs:
         with:
           node-version: '20'
       - name: Install dependencies
+        run: npm install
+      - name: Add Capacitor Android Platform
         run: |
-          npm install
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-      - name: Initialize Capacitor Android
-        run: |
-          npx cap add android --force || true
+          npx cap init Machizukuri com.example.machizukuri --web-dir . --yes
+          npx cap add android
       - name: Build Capacitor Android
         run: |
           cd android
