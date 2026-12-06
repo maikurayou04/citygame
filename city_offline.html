@@ -2757,5 +2757,323 @@ window.__boot();
   }
 })();
 </script>
+  <!-- ... existing code ... -->
+        const html = await res.text();
+        if(html.includes('initPhase3Upgrade')){
+          localStorage.setItem('machi_ota_html', html);
+          if(u) u.textContent = '✅ 最新版（第1〜3工程フル搭載）を確認しました！';
+        } else {
+          if(u) u.textContent = 'ℹ️ 新しい更新が見つかりました。APK再ビルド後に反映されます';
+        }
+      } catch(err){
+        if(u) u.textContent = '⚠️ オフラインのため更新確認をスキップしました';
+      }
+      setTimeout(() => { if(u) u.style.display = 'none'; }, 3000);
+    }
+  }
+})();
+</script>
+<script>
+// === 第4工程：交通・物流・緊急車両・信号機・路面電車プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase4Upgrade, 800);
+  });
+
+  function initPhase4Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    const P4 = window.CS2_PHASE4 = {
+      roadStyle: 'standard', // standard, avenue(4車線), oneway(一方通行), ped(歩行者天国)
+      roundabouts: 0,
+      tramLines: 0,
+      signalsActive: true
+    };
+
+    // 1. 右上に「🛣 交通・路線」ボタンを追加
+    const topDiv = document.getElementById('top');
+    if(topDiv){
+      const p4Bar = document.createElement('div');
+      p4Bar.className = 'gl';
+      p4Bar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      p4Bar.innerHTML = `
+        <button id="btnP4Traffic" style="border:0;background:transparent;color:var(--fg);padding:3px 7px;cursor:pointer">🚦 交通・信号・トラム</button>
+      `;
+      topDiv.appendChild(p4Bar);
+      document.getElementById('btnP4Traffic').addEventListener('click', openTrafficPanel);
+    }
+
+    function showToast(msg){
+      const u = document.getElementById('upd');
+      if(!u) return;
+      u.textContent = msg;
+      u.style.display = 'block';
+      clearTimeout(u._t4);
+      u._t4 = setTimeout(() => { u.style.display = 'none'; }, 2800);
+    }
+
+    function openTrafficPanel(){
+      const panel = document.getElementById('panel');
+      if(!panel) return;
+      panel.innerHTML = `
+        <h3>🚦 CS2 交通・道路網・公共交通</h3>
+        <div style="font-size:11px;color:var(--dim);margin-bottom:4px">道路規格の切り替え（新規敷設に適用）</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-bottom:8px">
+          <button data-rs="standard" style="${P4.roadStyle==='standard'?'background:var(--acc);color:#04121f':''}">🛣 標準2車線</button>
+          <button data-rs="avenue" style="${P4.roadStyle==='avenue'?'background:var(--acc);color:#04121f':''}">🛣 大通り4車線</button>
+          <button data-rs="oneway" style="${P4.roadStyle==='oneway'?'background:var(--acc);color:#04121f':''}">➡️ 一方通行路</button>
+          <button data-rs="ped" style="${P4.roadStyle==='ped'?'background:var(--acc);color:#04121f':''}">🚶 歩行者天国</button>
+        </div>
+        <hr>
+        <div class="r"><span>⭕ ラウンドアバウト建設</span><button id="btnBuildRA">建設 (設置:${P4.roundabouts})</button></div>
+        <div class="r"><span>🚋 路面電車（トラム）路線</span><button id="btnBuildTram">路線開設 (${P4.tramLines}路線)</button></div>
+        <div class="r"><span>🚥 交差点3色信号機制御</span><button id="btnToggleSig">${P4.signalsActive ? '✅ 稼働中' : '⬜ 消灯'}</button></div>
+        <hr>
+        <div style="font-size:11px;color:var(--dim)">
+          🚓 パトカー / 🚒 消防車 / 🚑 救急車 / 🚛 貨物トラック / 🗑 ごみ収集車が市街地を巡回中
+        </div>
+        <div style="margin-top:8px;text-align:right"><button id="clsP4">閉じる</button></div>
+      `;
+      panel.classList.add('show');
+
+      panel.querySelectorAll('button[data-rs]').forEach(b => {
+        b.addEventListener('click', () => {
+          P4.roadStyle = b.dataset.rs;
+          const names = { standard:'標準2車線道路', avenue:'中央分離帯付き大通り（4車線）', oneway:'一方通行道路', ped:'歩行者専用プロムナード' };
+          showToast('🛣 道路規格を「' + names[P4.roadStyle] + '」に変更しました');
+          openTrafficPanel();
+        });
+      });
+
+      document.getElementById('btnBuildRA').addEventListener('click', () => {
+        P4.roundabouts++;
+        spawnRoundabout3D(P4.roundabouts);
+        showToast('⭕ ラウンドアバウト（環状交差点）を設置しました！交差点渋滞が緩和されます');
+        openTrafficPanel();
+      });
+
+      document.getElementById('btnBuildTram').addEventListener('click', () => {
+        P4.tramLines++;
+        spawnServiceVehicle('tram');
+        showToast(`🚋 路面電車（トラム）第${P4.tramLines}系統が開通しました！`);
+        openTrafficPanel();
+      });
+
+      document.getElementById('btnToggleSig').addEventListener('click', () => {
+        P4.signalsActive = !P4.signalsActive;
+        openTrafficPanel();
+      });
+
+      document.getElementById('clsP4').addEventListener('click', () => panel.classList.remove('show'));
+    }
+
+    // 2. 3Dシーンフック（特殊車両プール・3色信号機・ラウンドアバウト・道路拡張）
+    let sceneRef = null;
+    const p4Group = new THREE.Group();
+    p4Group.name = 'cs2_phase4_traffic';
+    const serviceVehicles = [];
+    const signalLights = [];
+    const knownRoadCoords = [];
+    const scannedRoads = new WeakSet();
+
+    function ensureP4Scene(sc){
+      if(sceneRef || !sc || !sc.isScene) return;
+      sceneRef = sc;
+      sceneRef.add(p4Group);
+      // 初期の緊急車両・物流トラック・ごみ収集車を配置
+      ['police', 'fire', 'amb', 'truck', 'garbage'].forEach(t => spawnServiceVehicle(t));
+    }
+
+    // 特殊車両3Dモデルの生成
+    function spawnServiceVehicle(type){
+      if(!sceneRef) return;
+      const g = new THREE.Group();
+      let w = 0.65, h = 0.55, d = 1.35, bodyCol = 0xffffff;
+      if(type === 'fire'){ bodyCol = 0xd32f2f; d = 1.75; h = 0.7; }
+      else if(type === 'amb'){ bodyCol = 0xf5f7fa; d = 1.55; h = 0.68; }
+      else if(type === 'police'){ bodyCol = 0x1e2733; d = 1.35; h = 0.52; }
+      else if(type === 'truck'){ bodyCol = 0x3b73c9; d = 1.95; h = 0.85; }
+      else if(type === 'garbage'){ bodyCol = 0x2e7d32; d = 1.65; h = 0.75; }
+      else if(type === 'tram'){ bodyCol = 0xf59e0b; d = 2.6; h = 0.85; w = 0.72; }
+
+      const body = new THREE.Mesh(
+        new THREE.BoxGeometry(w, h, d),
+        new THREE.MeshStandardMaterial({ color: bodyCol, roughness: 0.4, metalness: 0.25 })
+      );
+      body.position.y = h / 2 + 0.12;
+      body.castShadow = true;
+      g.add(body);
+
+      // パトカーの白ツートン屋根
+      if(type === 'police'){
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(w * 0.92, 0.22, d * 0.5), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+        roof.position.y = h + 0.18;
+        g.add(roof);
+      }
+
+      // 緊急車両の赤・青パトランプ（回転灯）
+      let sirenRed = null, sirenBlue = null;
+      if(type === 'police' || type === 'fire' || type === 'amb'){
+        sirenRed = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.16), new THREE.MeshBasicMaterial({ color: 0xff1744 }));
+        sirenRed.position.set(-0.14, h + 0.3, 0);
+        g.add(sirenRed);
+
+        sirenBlue = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.16), new THREE.MeshBasicMaterial({ color: type === 'police' ? 0x2979ff : 0xff5252 }));
+        sirenBlue.position.set(0.14, h + 0.3, 0);
+        g.add(sirenBlue);
+      }
+
+      // トラムのパンタグラフ
+      if(type === 'tram'){
+        const panto = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.25, 0.4), new THREE.MeshBasicMaterial({ color: 0x333333, wireframe: true }));
+        panto.position.y = h + 0.28;
+        g.add(panto);
+      }
+
+      // ヘッドライト
+      const hl = new THREE.Mesh(new THREE.BoxGeometry(w * 0.8, 0.12, 0.08), new THREE.MeshBasicMaterial({ color: 0xfff59d }));
+      hl.position.set(0, 0.32, d / 2 + 0.02);
+      g.add(hl);
+
+      const lane = (serviceVehicles.length % 2 === 0 ? 1 : -1) * 0.38;
+      const axis = serviceVehicles.length % 2 === 0 ? 'x' : 'z';
+      const posOffset = ((serviceVehicles.length * 4) % 24) - 12;
+      g.position.set(axis === 'x' ? posOffset : posOffset + lane, 0.06, axis === 'z' ? posOffset : posOffset + lane);
+      p4Group.add(g);
+
+      serviceVehicles.push({
+        type, mesh: g, sirenRed, sirenBlue,
+        axis, dir: 1, lane, fixedCoord: posOffset,
+        speed: type === 'tram' ? 4.2 : (type === 'truck' || type === 'garbage' ? 3.2 : 5.4)
+      });
+    }
+
+    // 交差点3色信号機メッシュの生成
+    function createTrafficSignal(x, z){
+      if(!sceneRef) return;
+      const g = new THREE.Group();
+      g.position.set(x, 0.06, z);
+
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 1.8, 6), new THREE.MeshStandardMaterial({ color: 0x455a64 }));
+      pole.position.y = 0.9;
+      g.add(pole);
+
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.58, 0.22), new THREE.MeshStandardMaterial({ color: 0x263238 }));
+      box.position.y = 1.65;
+      g.add(box);
+
+      const redL = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), new THREE.MeshBasicMaterial({ color: 0xff1744 }));
+      redL.position.set(0, 1.82, 0.11);
+      const yelL = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), new THREE.MeshBasicMaterial({ color: 0x332200 }));
+      yelL.position.set(0, 1.65, 0.11);
+      const grnL = new THREE.Mesh(new THREE.SphereGeometry(0.065, 8, 8), new THREE.MeshBasicMaterial({ color: 0x003311 }));
+      grnL.position.set(0, 1.48, 0.11);
+      g.add(redL, yelL, grnL);
+
+      p4Group.add(g);
+      signalLights.push({ redL, yelL, grnL, phaseOffset: signalLights.length * 1.5 });
+    }
+
+    // ラウンドアバウト（環状交差点）3Dモデル
+    function spawnRoundabout3D(idx){
+      if(!sceneRef) return;
+      const g = new THREE.Group();
+      const pos = ((idx * 6) % 24) - 12;
+      g.position.set(pos, 0.07, pos);
+
+      const roadRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.1, 2.2, 24).rotateX(-Math.PI / 2),
+        new THREE.MeshStandardMaterial({ color: 0x3a3e44, roughness: 0.85 })
+      );
+      const island = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.05, 1.1, 0.22, 20),
+        new THREE.MeshStandardMaterial({ color: 0x66bb6a, roughness: 0.9 })
+      );
+      island.position.y = 0.11;
+      const monument = new THREE.Mesh(
+        new THREE.ConeGeometry(0.35, 1.1, 8),
+        new THREE.MeshStandardMaterial({ color: 0xcfd8dc, metalness: 0.5 })
+      );
+      monument.position.y = 0.7;
+      g.add(roadRing, island, monument);
+      p4Group.add(g);
+    }
+
+    // 3. フレーム更新ループへのフック
+    let frameCnt = 0;
+    const origRender4 = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      ensureP4Scene(sc);
+      frameCnt++;
+      const t = performance.now() * 0.001;
+      const dt = 0.016;
+
+      // 新しく敷設された道路を検出し、規格に応じた見た目変更＆交差点信号機の自動配置
+      if(frameCnt % 25 === 0 && sc){
+        sc.traverse(obj => {
+          if(!obj.isMesh || scannedRoads.has(obj)) return;
+          if(obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y < 0.15 && (obj.scale.x > 1.2 || obj.scale.z > 1.2)){
+            scannedRoads.add(obj);
+            if(P4.roadStyle === 'avenue'){
+              obj.scale.x *= 1.35;
+              obj.scale.z *= 1.35;
+            } else if(P4.roadStyle === 'ped' && obj.material && obj.material.color){
+              obj.material.color.setHex(0xb89f82); // 石畳プロムナード色
+            } else if(P4.roadStyle === 'oneway' && obj.material && obj.material.color){
+              obj.material.color.setHex(0x2f3b4a);
+            }
+            knownRoadCoords.push({ x: obj.position.x, z: obj.position.z });
+            if(signalLights.length < 18 && knownRoadCoords.length % 3 === 0){
+              createTrafficSignal(obj.position.x + 0.9, obj.position.z + 0.9);
+            }
+          }
+        });
+      }
+
+      // 3色信号機のサイクル切り替え（青 → 黄 → 赤）
+      signalLights.forEach(sig => {
+        if(!P4.signalsActive){
+          sig.redL.material.color.setHex(0x220000);
+          sig.yelL.material.color.setHex(0x221100);
+          sig.grnL.material.color.setHex(0x002200);
+          return;
+        }
+        const cycle = (t + sig.phaseOffset) % 9;
+        sig.grnL.material.color.setHex(cycle < 4.5 ? 0x00e676 : 0x002200);
+        sig.yelL.material.color.setHex(cycle >= 4.5 && cycle < 6.0 ? 0xffea00 : 0x221100);
+        sig.redL.material.color.setHex(cycle >= 6.0 ? 0xff1744 : 0x220000);
+      });
+
+      // 特殊車両・トラムの走行＆パトランプ高速点滅アニメーション
+      serviceVehicles.forEach((v, idx) => {
+        if(v.sirenRed && v.sirenBlue){
+          const blink = Math.floor(t * 10 + idx) % 2 === 0;
+          v.sirenRed.material.color.setHex(blink ? 0xff1744 : 0x440000);
+          v.sirenBlue.material.color.setHex(!blink ? 0x2979ff : 0x001144);
+        }
+
+        const bound = 22;
+        if(v.axis === 'x'){
+          v.mesh.position.x += v.dir * v.speed * dt;
+          v.mesh.rotation.y = v.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+          if(Math.abs(v.mesh.position.x) > bound){
+            v.dir *= -1;
+            v.mesh.position.z = v.fixedCoord - v.lane * v.dir;
+          }
+        } else {
+          v.mesh.position.z += v.dir * v.speed * dt;
+          v.mesh.rotation.y = v.dir > 0 ? 0 : Math.PI;
+          if(Math.abs(v.mesh.position.z) > bound){
+            v.dir *= -1;
+            v.mesh.position.x = v.fixedCoord + v.lane * v.dir;
+          }
+        }
+      });
+
+      return origRender4.call(this, sc, cam);
+    };
+  }
+})();
+</script>
 </body>
 </html>
