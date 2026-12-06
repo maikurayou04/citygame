@@ -3075,5 +3075,327 @@ window.__boot();
   }
 })();
 </script>
+  <!-- ... existing code ... -->
+          if(Math.abs(v.mesh.position.z) > bound){
+            v.dir *= -1;
+            v.mesh.position.x = v.fixedCoord + v.lane * v.dir;
+          }
+        }
+      });
+
+      return origRender4.call(this, sc, cam);
+    };
+  }
+})();
+</script>
+<script>
+// === 第5工程：建築ディテール・タワークレーン・インテリア窓・立体雲＆瓦礫プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase5Upgrade, 950);
+  });
+
+  function initPhase5Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    // 1. インテリアマッピング風（奥行きのある3D室内表現）窓テクスチャ生成
+    function makeInteriorWindowTex(){
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#2c3a47';
+      ctx.fillRect(0, 0, 128, 128);
+
+      const cols = 4, rows = 4, pad = 4;
+      const w = (128 - pad * (cols + 1)) / cols;
+      const h = (128 - pad * (rows + 1)) / rows;
+
+      for(let r = 0; r < rows; r++){
+        for(let cl = 0; cl < cols; cl++){
+          const x = pad + cl * (w + pad);
+          const y = pad + r * (h + pad);
+          // 部屋の奥行き遠近グラデーション（天井・奥壁・床）
+          const gr = ctx.createLinearGradient(x, y, x, y + h);
+          gr.addColorStop(0, '#6a89a7');   // 天井の影
+          gr.addColorStop(0.25, '#9ec3de');// 窓ガラス反射
+          gr.addColorStop(0.75, '#4c6b88');// 奥の壁
+          gr.addColorStop(1, '#263849');   // 床の影
+          ctx.fillStyle = gr;
+          ctx.fillRect(x, y, w, h);
+
+          // 室内の柱・家具シルエット
+          ctx.fillStyle = 'rgba(20, 30, 42, 0.45)';
+          ctx.fillRect(x + w * 0.2, y + h * 0.55, w * 0.6, h * 0.45);
+          // ガラスの斜めハイライト
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+          ctx.beginPath();
+          ctx.moveTo(x + 2, y + h);
+          ctx.lineTo(x + w * 0.6, y);
+          ctx.lineTo(x + w * 0.85, y);
+          ctx.lineTo(x + w * 0.25, y + h);
+          ctx.fill();
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+    const interiorTex = makeInteriorWindowTex();
+
+    // 2. 屋上ヘリポートテクスチャ
+    function makeHelipadTex(){
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#37474f';
+      ctx.beginPath(); ctx.arc(32, 32, 28, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = '#ffca28'; ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('H', 32, 34);
+      return new THREE.CanvasTexture(c);
+    }
+    const helipadMat = new THREE.MeshBasicMaterial({ map: makeHelipadTex(), transparent: true });
+
+    // 3. シーン管理（タワークレーン・立体雲・瓦礫パーティクル）
+    let sceneRef = null;
+    const p5Group = new THREE.Group();
+    p5Group.name = 'cs2_phase5_visuals';
+
+    const cranes = [];       // { group, jib, timer }
+    const clouds3D = [];     // { mesh, speed }
+    const debrisList = [];   // { mesh, vx, vy, vz, life }
+    const processedBld = new WeakSet();
+
+    function ensureP5Scene(sc){
+      if(sceneRef || !sc || !sc.isScene) return;
+      sceneRef = sc;
+      sceneRef.add(p5Group);
+      createVolumetricClouds();
+    }
+
+    // 立体的な3D雲クラスターの生成
+    function createVolumetricClouds(){
+      const cloudMat = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.82
+      });
+      const puffGeo = new THREE.DodecahedronGeometry(1.6, 1);
+
+      for(let i = 0; i < 12; i++){
+        const cluster = new THREE.Group();
+        const puffs = 3 + Math.floor(Math.random() * 4);
+        for(let p = 0; p < puffs; p++){
+          const m = new THREE.Mesh(puffGeo, cloudMat);
+          m.position.set((p - 1.5) * 1.4, (Math.random() - 0.5) * 0.5, (Math.random() - 0.5) * 1.2);
+          m.scale.set(1 + Math.random() * 0.7, 0.55 + Math.random() * 0.3, 0.9 + Math.random() * 0.6);
+          cluster.add(m);
+        }
+        cluster.position.set(
+          (Math.random() - 0.5) * 90,
+          24 + Math.random() * 10,
+          (Math.random() - 0.5) * 90
+        );
+        p5Group.add(cluster);
+        clouds3D.push({ mesh: cluster, speed: 0.35 + Math.random() * 0.35 });
+      }
+    }
+
+    // 建設足場＆旋回タワークレーンの生成
+    function spawnConstructionCrane(targetObj){
+      if(!sceneRef || cranes.length >= 6) return;
+      const g = new THREE.Group();
+      const pos = new THREE.Vector3();
+      targetObj.getWorldPosition(pos);
+      g.position.set(pos.x, 0.06, pos.z);
+
+      const h = Math.max(3.2, (targetObj.scale.y || 1) * 2.4);
+
+      // 鉄骨足場ワイヤーフレーム
+      const scaffold = new THREE.Mesh(
+        new THREE.BoxGeometry(1.9, h, 1.9),
+        new THREE.MeshBasicMaterial({ color: 0x90a4ae, wireframe: true })
+      );
+      scaffold.position.y = h / 2;
+      g.add(scaffold);
+
+      // タワークレーンマスト（黄色い鉄塔）
+      const mast = new THREE.Mesh(
+        new THREE.BoxGeometry(0.24, h + 1.8, 0.24),
+        new THREE.MeshStandardMaterial({ color: 0xfbc02d, roughness: 0.5 })
+      );
+      mast.position.set(0.85, (h + 1.8) / 2, 0.85);
+      g.add(mast);
+
+      // 旋回するクレーンアーム（ジブ）
+      const jib = new THREE.Group();
+      jib.position.set(0.85, h + 1.7, 0.85);
+      const boom = new THREE.Mesh(
+        new THREE.BoxGeometry(2.6, 0.16, 0.16),
+        new THREE.MeshStandardMaterial({ color: 0xe53935 })
+      );
+      boom.position.x = -0.6;
+      const hook = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.02, 0.02, 1.1, 4),
+        new THREE.MeshBasicMaterial({ color: 0x222222 })
+      );
+      hook.position.set(-1.5, -0.55, 0);
+      jib.add(boom, hook);
+      g.add(jib);
+
+      p5Group.add(g);
+      cranes.push({ group: g, jib, timer: 6.5 });
+    }
+
+    // レベルアップ時の屋上設備（ヘリポート・アンテナ・クラウン）増築
+    function upgradeBuildingRoof3D(obj, lv){
+      if(obj.userData.p5UpgradedLv >= lv) return;
+      obj.userData.p5UpgradedLv = lv;
+
+      // 既存の屋上パーツがあればクリア
+      const oldRoof = obj.getObjectByName('p5_roof_addon');
+      if(oldRoof) obj.remove(oldRoof);
+
+      const addon = new THREE.Group();
+      addon.name = 'p5_roof_addon';
+
+      if(lv >= 3){
+        // 通信アンテナタワー
+        const ant = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.02, 0.05, 0.7, 6),
+          new THREE.MeshStandardMaterial({ color: 0xeceff1, metalness: 0.7 })
+        );
+        ant.position.set(0.25, 0.85, 0.25);
+        const beacon = new THREE.Mesh(
+          new THREE.SphereGeometry(0.05, 6, 6),
+          new THREE.MeshBasicMaterial({ color: 0xff1744 })
+        );
+        beacon.position.set(0.25, 1.22, 0.25);
+        addon.add(ant, beacon);
+      }
+
+      if(lv >= 4){
+        // 屋上ヘリポート
+        const pad = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.75).rotateX(-Math.PI / 2), helipadMat);
+        pad.position.set(-0.1, 0.52, -0.1);
+        addon.add(pad);
+      }
+
+      if(lv >= 5){
+        // 超高層ガラスクラウン（最上階ペントハウス）
+        const crown = new THREE.Mesh(
+          new THREE.BoxGeometry(0.78, 0.35, 0.78),
+          new THREE.MeshStandardMaterial({ color: 0x81d4fa, metalness: 0.8, roughness: 0.15 })
+        );
+        crown.position.set(0, 0.68, 0);
+        addon.add(crown);
+      }
+
+      obj.add(addon);
+    }
+
+    // 解体・災害時の瓦礫＆粉塵パーティクル放出
+    function spawnDebrisBurst(x, z){
+      if(!sceneRef) return;
+      const geo = new THREE.DodecahedronGeometry(0.18, 0);
+      const mat = new THREE.MeshStandardMaterial({ color: 0x8d8680, roughness: 0.9 });
+      for(let i = 0; i < 14; i++){
+        const m = new THREE.Mesh(geo, mat);
+        m.position.set(x + (Math.random() - 0.5) * 1.2, 0.5 + Math.random() * 1.5, z + (Math.random() - 0.5) * 1.2);
+        p5Group.add(m);
+        debrisList.push({
+          mesh: m,
+          vx: (Math.random() - 0.5) * 4.5,
+          vy: 2.5 + Math.random() * 4.0,
+          vz: (Math.random() - 0.5) * 4.5,
+          life: 1.8
+        });
+      }
+    }
+
+    // 解体モードでのタップ時に瓦礫エフェクトを発動
+    const cv = document.querySelector('canvas');
+    if(cv){
+      cv.addEventListener('pointerup', () => {
+        const active = document.querySelector('#bar button.on');
+        if(active && active.dataset.mode === 'bull'){
+          spawnDebrisBurst((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+        }
+      });
+    }
+
+    // 4. フレーム更新フック
+    let p5Tick = 0;
+    const origRender5 = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      ensureP5Scene(sc);
+      p5Tick++;
+      const dt = 0.016;
+
+      // 立体雲の移動（風向きに沿って流す）
+      clouds3D.forEach(c => {
+        c.mesh.position.x += c.speed * dt;
+        if(c.mesh.position.x > 55) c.mesh.position.x = -55;
+      });
+
+      // タワークレーンの旋回＆完成撤去
+      for(let i = cranes.length - 1; i >= 0; i--){
+        const cr = cranes[i];
+        cr.jib.rotation.y += dt * 0.9;
+        cr.timer -= dt;
+        if(cr.timer <= 0){
+          p5Group.remove(cr.group);
+          cranes.splice(i, 1);
+        }
+      }
+
+      // 瓦礫パーティクルの物理落下アニメーション
+      for(let i = debrisList.length - 1; i >= 0; i--){
+        const db = debrisList[i];
+        db.vy -= 9.8 * dt;
+        db.mesh.position.x += db.vx * dt;
+        db.mesh.position.y = Math.max(0.08, db.mesh.position.y + db.vy * dt);
+        db.mesh.position.z += db.vz * dt;
+        db.mesh.rotation.x += 4 * dt;
+        db.mesh.rotation.z += 3 * dt;
+        db.life -= dt;
+        if(db.life <= 0){
+          p5Group.remove(db.mesh);
+          debrisList.splice(i, 1);
+        }
+      }
+
+      // 新築建物の足場クレーン付与＆インテリア窓適用＆高レベル屋上増築
+      if(p5Tick % 35 === 0 && sc){
+        sc.traverse(obj => {
+          if(!obj.isMesh) return;
+          if(obj.material && obj.material.emissiveMap && obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y > 0.3){
+            if(!processedBld.has(obj)){
+              processedBld.add(obj);
+              // 高層・オフィス系はインテリアマッピング窓テクスチャを適用
+              if(obj.scale.y > 1.2 || obj.id % 3 === 0){
+                obj.material.map = interiorTex;
+                obj.material.needsUpdate = true;
+              }
+              // 初期ロード直後以外の建築にタワークレーンを出現させる
+              if(p5Tick > 150){
+                spawnConstructionCrane(obj);
+              }
+            }
+            const lv = obj.userData.cs2Level || 1;
+            if(lv >= 3){
+              upgradeBuildingRoof3D(obj, lv);
+            }
+          }
+        });
+      }
+
+      return origRender5.call(this, sc, cam);
+    };
+  }
+})();
+</script>
 </body>
 </html>
