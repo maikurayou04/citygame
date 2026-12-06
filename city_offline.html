@@ -1738,5 +1738,678 @@ window.__boot();
   }
 })();
 </script>
+  <!-- ... existing code ... -->
+<script>
+// === 第1工程：ビジュアル・交通・UI 大型強化プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase1Upgrade, 350);
+  });
+
+  function initPhase1Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    // 1. 部屋別ランダム点灯の窓テクスチャ生成（全窓一斉点灯を解消）
+    function makeRandomWindowEmissive(){
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 128, 128);
+      const cols = 4, rows = 8, padX = 6, padY = 4;
+      const w = (128 - padX * (cols + 1)) / cols;
+      const h = (128 - padY * (rows + 1)) / rows;
+      const palette = ['#ffe39f', '#ffd27d', '#c8e8ff', '#fff4d2', '#ffb76b'];
+      for(let r = 0; r < rows; r++){
+        for(let cl = 0; cl < cols; cl++){
+          if(Math.random() < 0.62){
+            ctx.fillStyle = palette[Math.floor(Math.random() * palette.length)];
+            ctx.globalAlpha = 0.45 + Math.random() * 0.55;
+            const x = padX + cl * (w + padX), y = padY + r * (h + padY);
+            ctx.fillRect(x, y, w, h);
+            ctx.fillStyle = 'rgba(0,0,0,0.28)';
+            ctx.fillRect(x, y + h * 0.55, w, h * 0.45);
+          }
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const winTexPool = [
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive()
+    ];
+
+    // 2. 建物頭上の警告アイコン（⚡・💧・🔥）スプライト生成
+    function makeAlertSprite(emoji, bgColor){
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = bgColor;
+      ctx.beginPath(); ctx.arc(32, 32, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.font = '28px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(emoji, 32, 34);
+      return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false });
+    }
+    const alertMats = {
+      pwr: makeAlertSprite('⚡', 'rgba(230,160,0,0.92)'),
+      wtr: makeAlertSprite('💧', 'rgba(30,136,229,0.92)'),
+      fire: makeAlertSprite('🔥', 'rgba(229,57,53,0.95)')
+    };
+
+    // 3. 四季＆ホワイトモデルビュー切り替えUIの追加
+    const topDiv = document.getElementById('top');
+    let seasonIdx = 0; // 0:春/夏, 1:秋(紅葉), 2:冬(積雪)
+    let whiteMode = false;
+    const seasonNames = ['🌿 春夏', '🍁 秋', '❄️ 冬'];
+    if(topDiv){
+      const ctrlBar = document.createElement('div');
+      ctrlBar.className = 'gl';
+      ctrlBar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      ctrlBar.innerHTML = `
+        <button id="btnSeason" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">${seasonNames[0]}</button>
+        <button id="btnWhite" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">🏢 白模型</button>
+      `;
+      topDiv.appendChild(ctrlBar);
+
+      document.getElementById('btnSeason').addEventListener('click', (e) => {
+        seasonIdx = (seasonIdx + 1) % 3;
+        e.target.textContent = seasonNames[seasonIdx];
+        applySeasonColors();
+      });
+      document.getElementById('btnWhite').addEventListener('click', (e) => {
+        whiteMode = !whiteMode;
+        e.target.style.color = whiteMode ? 'var(--acc)' : 'var(--fg)';
+        applyWhiteModelMode();
+      });
+    }
+
+    // ビューボタン連動で白模型モードを自動トグル
+    const viewBtn = document.getElementById('view');
+    if(viewBtn){
+      viewBtn.addEventListener('click', () => {
+        setTimeout(() => {
+          const panel = document.getElementById('panel');
+          const isViewOpen = panel && panel.classList.contains('show') && panel.textContent.includes('ビュー');
+          if(isViewOpen !== whiteMode){
+            whiteMode = isViewOpen;
+            const bw = document.getElementById('btnWhite');
+            if(bw) bw.style.color = whiteMode ? 'var(--acc)' : 'var(--fg)';
+            applyWhiteModelMode();
+          }
+        }, 50);
+      });
+    }
+
+    let gameScene = window.scene || null;
+    const origRender = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      if(!gameScene && sc && sc.isScene){
+        gameScene = sc;
+        setupSceneEnhancements(gameScene);
+      }
+      updateEnhancements(sc, cam);
+      return origRender.call(this, sc, cam);
+    };
+
+    let ghostMesh = null;
+    const enhancedMeshes = new WeakSet();
+    const treeMeshes = [];
+    const buildingMaterials = [];
+
+    function setupSceneEnhancements(sc){
+      const gGeo = new THREE.BoxGeometry(1.85, 0.15, 1.85);
+      const gMat = new THREE.MeshBasicMaterial({
+        color: 0x3ea6ff,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false
+      });
+      ghostMesh = new THREE.Mesh(gGeo, gMat);
+      ghostMesh.position.y = 0.12;
+      ghostMesh.visible = false;
+      sc.add(ghostMesh);
+    }
+
+    function applySeasonColors(){
+      if(!gameScene) return;
+      const leafColors = [
+        new THREE.Color(0x4caf50),
+        new THREE.Color(0xd96b27),
+        new THREE.Color(0xeef6fc)
+      ];
+      const groundColors = [
+        new THREE.Color(0x7cb342),
+        new THREE.Color(0x9e8c52),
+        new THREE.Color(0xdce7f0)
+      ];
+      treeMeshes.forEach(m => {
+        if(m.material && m.material.color){
+          m.material.color.copy(leafColors[seasonIdx]);
+        }
+      });
+      gameScene.traverse(obj => {
+        if(obj.isMesh && obj.geometry && obj.geometry.type === 'PlaneGeometry' && obj.scale.x >= 1){
+          if(obj.material && obj.material.color && obj.position.y <= 0.02 && !obj.material.transparent){
+            if(!obj.userData.origGroundCol) obj.userData.origGroundCol = obj.material.color.clone();
+            obj.material.color.copy(seasonIdx === 0 ? obj.userData.origGroundCol : groundColors[seasonIdx]);
+          }
+        }
+      });
+    }
+
+    function applyWhiteModelMode(){
+      buildingMaterials.forEach(item => {
+        if(!item.mat) return;
+        if(whiteMode){
+          item.mat.color.setHex(0xf2f5f8);
+          if(item.mat.emissiveIntensity !== undefined) item.mat.emissiveIntensity = 0.05;
+        } else {
+          item.mat.color.copy(item.origColor);
+          if(item.mat.emissiveMap) item.mat.emissiveIntensity = 0.95;
+        }
+      });
+    }
+
+    let tickCount = 0;
+    function updateEnhancements(sc, cam){
+      if(!sc) return;
+      tickCount++;
+      const t = performance.now() * 0.001;
+
+      const activeModeBtn = document.querySelector('#bar button.on');
+      const mode = activeModeBtn ? activeModeBtn.dataset.mode : 'pan';
+      if(ghostMesh){
+        ghostMesh.visible = (mode === 'road' || mode === 'zone' || mode === 'fac' || mode === 'bull');
+        if(ghostMesh.visible){
+          ghostMesh.material.color.setHex(mode === 'bull' ? 0xff5252 : 0x3ea6ff);
+          ghostMesh.scale.y = 0.8 + Math.sin(t * 6) * 0.2;
+        }
+      }
+
+      const isRaining = document.getElementById('clock') && document.getElementById('clock').textContent.includes('☔');
+      const pwrText = document.getElementById('pwr') ? document.getElementById('pwr').textContent : '';
+      const wtrText = document.getElementById('wtr') ? document.getElementById('wtr').textContent : '';
+      const isPowerShort = pwrText.includes('不足') || pwrText.includes('-');
+      const isWaterShort = wtrText.includes('不足') || wtrText.includes('-');
+
+      if(tickCount % 15 === 0){
+        sc.traverse(obj => {
+          if(!obj.isMesh || enhancedMeshes.has(obj)) return;
+          enhancedMeshes.add(obj);
+
+          if(obj.material && obj.material.emissiveMap){
+            obj.material.emissiveMap = winTexPool[obj.id % winTexPool.length];
+            obj.material.needsUpdate = true;
+            buildingMaterials.push({ mat: obj.material, origColor: obj.material.color.clone() });
+
+            if(obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y > 0.4){
+              const alertSp = new THREE.Sprite(alertMats.pwr);
+              alertSp.scale.set(0.9, 0.9, 1);
+              alertSp.position.set(0, 2.2, 0);
+              alertSp.visible = false;
+              alertSp.name = 'cs2_alert';
+              obj.add(alertSp);
+            }
+          }
+
+          if(obj.geometry && (obj.geometry.type === 'ConeGeometry' || obj.geometry.type === 'DodecahedronGeometry')){
+            if(obj.material && obj.material.color && obj.material.color.g > obj.material.color.r * 1.15){
+              treeMeshes.push(obj);
+            }
+          }
+
+          if(obj.material && obj.material.roughness !== undefined){
+            obj.userData.baseRoughness = obj.material.roughness;
+          }
+        });
+      }
+
+      treeMeshes.forEach((tr, i) => {
+        tr.rotation.z = Math.sin(t * 2.2 + i * 0.7) * 0.035;
+        tr.rotation.x = Math.cos(t * 1.8 + i * 0.5) * 0.025;
+      });
+
+      if(tickCount % 30 === 0){
+        sc.traverse(obj => {
+          if(obj.isMesh && obj.material && obj.userData.baseRoughness !== undefined){
+            obj.material.roughness = isRaining ? Math.max(0.12, obj.userData.baseRoughness * 0.25) : obj.userData.baseRoughness;
+          }
+          if(obj.name === 'cs2_alert'){
+            if(isPowerShort){
+              obj.material = alertMats.pwr;
+              obj.visible = (obj.parent.id % 5 === 0);
+            } else if(isWaterShort){
+              obj.material = alertMats.wtr;
+              obj.visible = (obj.parent.id % 5 === 1);
+            } else {
+              obj.visible = false;
+            }
+          }
+        });
+      }
+    }
+  }
+})();
+</script>
+<script>
+// === 第2工程：インフラ・経済・都市運営の深化プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase2Upgrade, 500);
+  });
+
+  function initPhase2Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    // 1. 第2工程の都市拡張ステート
+    const CS2 = window.CS2_STATE = {
+      sewage: { gen: 0, cap: 60 },                          // 汚水発生量 / 下水処理能力
+      gridCap: 120,                                         // 高圧変電所の送電容量上限
+      pollution: { air: 4, ground: 2, water: 0, noise: 6 }, // 4種公害 (0〜100%)
+      landValue: 45,                                        // 平均地価 (¥万換算スコア)
+      chain: { raw: 10, goods: 10, exported: 0 },           // 原材料 / 加工品在庫 / 輸出収益
+      specCount: { farm: 1, forest: 1, ore: 0, oil: 0 },    // 特化産業ハブ数
+      facilities: { sewagePlant: 1, substation: 1, shelter: 0, signature: 0 },
+      taxes: { R: 9, C: 10, I: 10, O: 11 },                 // 業種別税率 (2〜20%)
+      budgets: { infra: 100, service: 100 },                // 部門別予算 (50〜150%)
+      busLines: 1,                                          // 開設バス路線数
+      abandonedCount: 0,                                    // 廃墟化した建物数
+      maxLevelReached: 1,                                   // 到達最高建物レベル (1〜5)
+      disaster: null                                        // 現在発生中の災害情報
+    };
+
+    // セーブデータの復元
+    try {
+      const saved = localStorage.getItem('machi_cs2_phase2');
+      if(saved) Object.assign(CS2, JSON.parse(saved));
+    } catch(e){}
+
+    function saveCS2(){
+      try {
+        const clone = Object.assign({}, CS2, { disaster: null });
+        localStorage.setItem('machi_cs2_phase2', JSON.stringify(clone));
+      } catch(e){}
+    }
+
+    // 2. 左上HUDへの「下水・地価・物流・公害」ステータス表示の追加
+    const ecoDiv = document.getElementById('eco');
+    let cs2HudLine = null;
+    if(ecoDiv){
+      cs2HudLine = document.createElement('div');
+      cs2HudLine.id = 'cs2_hud';
+      cs2HudLine.style.cssText = 'font-size:11px;color:#b8cde0;margin-top:3px;border-top:1px solid rgba(255,255,255,0.12);padding-top:3px;line-height:1.45;';
+      ecoDiv.appendChild(cs2HudLine);
+    }
+
+    // 3. 右上バーに「産業・下水・税制」「高度施設」ボタンを追加
+    const topDiv = document.getElementById('top');
+    if(topDiv){
+      const p2Bar = document.createElement('div');
+      p2Bar.className = 'gl';
+      p2Bar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      p2Bar.innerHTML = `
+        <button id="btnCS2Eco" style="border:0;background:transparent;color:var(--fg);padding:3px 7px;cursor:pointer">🏭 産業・下水・税制</button>
+        <button id="btnCS2Build" style="border:0;background:transparent;color:var(--fg);padding:3px 7px;cursor:pointer">🏗 高度施設</button>
+      `;
+      topDiv.appendChild(p2Bar);
+
+      document.getElementById('btnCS2Eco').addEventListener('click', openCS2EconomyPanel);
+      document.getElementById('btnCS2Build').addEventListener('click', openCS2BuildPanel);
+    }
+
+    function showToast(msg){
+      const u = document.getElementById('upd');
+      if(!u) return;
+      u.textContent = msg;
+      u.style.display = 'block';
+      clearTimeout(u._t2);
+      u._t2 = setTimeout(() => { u.style.display = 'none'; }, 2800);
+    }
+
+    function getPopNum(){
+      const el = document.getElementById('pop');
+      return el ? (parseInt(el.textContent.replace(/[^0-9]/g, ''), 10) || 0) : 0;
+    }
+
+    // 4. 業種別税制・サプライチェーン・公害・バス路線パネル
+    function openCS2EconomyPanel(){
+      const panel = document.getElementById('panel');
+      if(!panel) return;
+      const swOk = CS2.sewage.cap >= CS2.sewage.gen;
+      panel.innerHTML = `
+        <h3>📊 CS2 高度経済・環境・税制</h3>
+        <div class="r"><span>💎 地価 / 建物最高Lv</span><b>¥${CS2.landValue}万 / Lv.${CS2.maxLevelReached} (廃墟:${CS2.abandonedCount})</b></div>
+        <div class="r"><span>🚰 下水処理 (発生/容量)</span><b class="${swOk?'pos':'neg'}">${CS2.sewage.gen} / ${CS2.sewage.cap} m³</b></div>
+        <div class="r"><span>🔌 高圧変電容量上限</span><b>${CS2.gridCap} MW</b></div>
+        <hr>
+        <div class="r"><span>📦 資源サプライチェーン</span><b>原料:${CS2.chain.raw} → 商品:${CS2.chain.goods}</b></div>
+        <div class="r"><span>🚢 余剰商品の都市外輸出</span><b class="pos">+¥${CS2.chain.exported}/期</b></div>
+        <div class="r"><span>🚌 バス路線網 (${CS2.busLines}路線)</span><button id="addBusLine">+路線新設</button></div>
+        <hr>
+        <div class="r"><span>🌫 大気:${CS2.pollution.air}% / 土壌:${CS2.pollution.ground}%</span><span>💧 水質:${CS2.pollution.water}% / 🔊 騒音:${CS2.pollution.noise}%</span></div>
+        <hr>
+        <div style="font-size:12px"><b>業種別税率 (2〜20%)</b></div>
+        <div class="r"><span>🏠 住宅税率: <b id="lblTR">${CS2.taxes.R}%</b></span><input type="range" id="rngTR" min="2" max="20" value="${CS2.taxes.R}" style="width:110px"></div>
+        <div class="r"><span>🏬 商業税率: <b id="lblTC">${CS2.taxes.C}%</b></span><input type="range" id="rngTC" min="2" max="20" value="${CS2.taxes.C}" style="width:110px"></div>
+        <div class="r"><span>🏭 工業税率: <b id="lblTI">${CS2.taxes.I}%</b></span><input type="range" id="rngTI" min="2" max="20" value="${CS2.taxes.I}" style="width:110px"></div>
+        <div class="r"><span>🏢 事務税率: <b id="lblTO">${CS2.taxes.O}%</b></span><input type="range" id="rngTO" min="2" max="20" value="${CS2.taxes.O}" style="width:110px"></div>
+        <hr>
+        <div class="r"><span>⚡ インフラ予算: <b id="lblBI">${CS2.budgets.infra}%</b></span><input type="range" id="rngBI" min="50" max="150" step="10" value="${CS2.budgets.infra}" style="width:100px"></div>
+        <div class="r"><span>🚒 公共サービス予算: <b id="lblBS">${CS2.budgets.service}%</b></span><input type="range" id="rngBS" min="50" max="150" step="10" value="${CS2.budgets.service}" style="width:100px"></div>
+        <div style="margin-top:8px;display:flex;justify-content:space-between">
+          <button id="btnTrigDisaster">🌪 災害テスト</button>
+          <button id="btnCloseCS2">閉じる</button>
+        </div>
+      `;
+      panel.classList.add('show');
+
+      ['R','C','I','O'].forEach(k => {
+        const rng = document.getElementById('rngT' + k);
+        const lbl = document.getElementById('lblT' + k);
+        rng.addEventListener('input', () => {
+          CS2.taxes[k] = parseInt(rng.value, 10);
+          lbl.textContent = CS2.taxes[k] + '%';
+          saveCS2();
+        });
+      });
+      document.getElementById('rngBI').addEventListener('input', (e) => {
+        CS2.budgets.infra = parseInt(e.target.value, 10);
+        document.getElementById('lblBI').textContent = CS2.budgets.infra + '%';
+        saveCS2();
+      });
+      document.getElementById('rngBS').addEventListener('input', (e) => {
+        CS2.budgets.service = parseInt(e.target.value, 10);
+        document.getElementById('lblBS').textContent = CS2.budgets.service + '%';
+        saveCS2();
+      });
+      document.getElementById('addBusLine').addEventListener('click', () => {
+        CS2.busLines++;
+        saveCS2();
+        showToast(`🚌 第${CS2.busLines}バス循環路線を開設しました（地価上昇・騒音軽減）`);
+        openCS2EconomyPanel();
+      });
+      document.getElementById('btnTrigDisaster').addEventListener('click', () => {
+        panel.classList.remove('show');
+        triggerRandomDisaster();
+      });
+      document.getElementById('btnCloseCS2').addEventListener('click', () => {
+        panel.classList.remove('show');
+      });
+    }
+
+    // 5. 特化産業・下水処理場・変電所・シグネチャービル建設パネル
+    function openCS2BuildPanel(){
+      const panel = document.getElementById('panel');
+      if(!panel) return;
+      const pop = getPopNum();
+      panel.innerHTML = `
+        <h3>🏗 CS2 高度インフラ・特化産業</h3>
+        <div class="r"><span>🚰 下水処理場 (+80m³・水質浄化)</span><button data-b="sewage">建設 (保有:${CS2.facilities.sewagePlant})</button></div>
+        <div class="r"><span>🔌 高圧変電所 (送電容量+120MW)</span><button data-b="sub">建設 (保有:${CS2.facilities.substation})</button></div>
+        <div class="r"><span>🛡 災害シェルター (竜巻・地震防護)</span><button data-b="shelter">建設 (保有:${CS2.facilities.shelter})</button></div>
+        <hr>
+        <div style="font-size:12px"><b>🌾 特化産業ハブ (原材料サプライチェーン)</b></div>
+        <div class="r"><span>🌾 農業特区 (穀物・野菜生産)</span><button data-b="farm">開発 (${CS2.specCount.farm})</button></div>
+        <div class="r"><span>🌲 林業特区 (木材・紙原料)</span><button data-b="forest">開発 (${CS2.specCount.forest})</button></div>
+        <div class="r"><span>⛏ 鉱業採掘場 (鉱石・石炭)</span><button data-b="ore">開発 (${CS2.specCount.ore})</button></div>
+        <div class="r"><span>🛢 石油リグ (原油・プラ原料)</span><button data-b="oil">開発 (${CS2.specCount.oil})</button></div>
+        <hr>
+        <div class="r"><span>🏆 シグネチャービル (要:人口150人)</span><button data-b="sig" ${pop<150?'disabled':''}>建設 (${CS2.facilities.signature})</button></div>
+        <div style="margin-top:8px;text-align:right"><button id="btnCloseBld">閉じる</button></div>
+      `;
+      panel.classList.add('show');
+
+      panel.querySelectorAll('button[data-b]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          spawnCS2Facility3D(btn.dataset.b);
+          openCS2BuildPanel();
+        });
+      });
+      document.getElementById('btnCloseBld').addEventListener('click', () => {
+        panel.classList.remove('show');
+      });
+    }
+
+    // 6. 3Dシーンへの高度施設・特化産業・シグネチャービル配置
+    let sceneRef = null;
+    const cs2Group = new THREE.Group();
+    cs2Group.name = 'cs2_phase2_group';
+
+    function ensureScene(sc){
+      if(sceneRef || !sc || !sc.isScene) return;
+      sceneRef = sc;
+      sceneRef.add(cs2Group);
+      rebuildSaved3DFacilities();
+    }
+
+    function place3DModel(type, idx){
+      if(!sceneRef) return;
+      const g = new THREE.Group();
+      const angle = (idx * 0.68) % (Math.PI * 2);
+      const radius = 16.5 + (idx % 4) * 3.5;
+      g.position.set(Math.cos(angle) * radius, 0.06, Math.sin(angle) * radius);
+
+      if(type === 'sewage'){
+        const tankGeo = new THREE.CylinderGeometry(0.65, 0.65, 0.28, 16);
+        const tankMat = new THREE.MeshStandardMaterial({ color: 0xb0bec5, roughness: 0.5 });
+        const waterGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.3, 16);
+        const waterMat = new THREE.MeshStandardMaterial({ color: 0x26a69a, roughness: 0.2 });
+        const t1 = new THREE.Mesh(tankGeo, tankMat); t1.position.set(-0.45, 0.14, 0);
+        const w1 = new THREE.Mesh(waterGeo, waterMat); w1.position.set(-0.45, 0.15, 0);
+        const t2 = new THREE.Mesh(tankGeo, tankMat); t2.position.set(0.5, 0.14, 0.3);
+        const w2 = new THREE.Mesh(waterGeo, waterMat); w2.position.set(0.5, 0.15, 0.3);
+        g.add(t1, w1, t2, w2);
+      } else if(type === 'sub'){
+        const base = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.5, 1.2), new THREE.MeshStandardMaterial({ color: 0x607d8b }));
+        base.position.y = 0.25;
+        g.add(base);
+        for(let i = -1; i <= 1; i++){
+          const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.9, 8), new THREE.MeshStandardMaterial({ color: 0x90a4ae, metalness: 0.6 }));
+          coil.position.set(i * 0.4, 0.65, 0);
+          g.add(coil);
+        }
+      } else if(type === 'sig'){
+        const mat = new THREE.MeshStandardMaterial({ color: 0x90caf9, metalness: 0.75, roughness: 0.18, emissive: 0x1a3a5c, emissiveIntensity: 0.55 });
+        for(let lv = 0; lv < 5; lv++){
+          const w = 1.6 - lv * 0.24;
+          const b = new THREE.Mesh(new THREE.BoxGeometry(w, 1.35, w), mat);
+          b.position.y = 0.68 + lv * 1.28;
+          b.rotation.y = lv * 0.22;
+          b.castShadow = true;
+          g.add(b);
+        }
+      } else {
+        const colMap = { farm: 0xd4a359, forest: 0x388e3c, ore: 0x546e7a, oil: 0x263238, shelter: 0x0288d1 };
+        const dome = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.65, 0.85, 10), new THREE.MeshStandardMaterial({ color: colMap[type] || 0x888888 }));
+        dome.position.y = 0.42;
+        g.add(dome);
+      }
+      cs2Group.add(g);
+    }
+
+    function rebuildSaved3DFacilities(){
+      let idx = 1;
+      for(let i=0;i<CS2.facilities.sewagePlant;i++) place3DModel('sewage', idx++);
+      for(let i=0;i<CS2.facilities.substation;i++) place3DModel('sub', idx++);
+      for(let i=0;i<CS2.facilities.signature;i++) place3DModel('sig', idx++);
+    }
+
+    function spawnCS2Facility3D(type){
+      const totalIdx = cs2Group.children.length + 1;
+      if(type === 'sewage'){
+        CS2.facilities.sewagePlant++;
+        CS2.sewage.cap += 80;
+        showToast('🚰 下水処理場を建設しました（汚水処理+80m³・水質浄化）');
+      } else if(type === 'sub'){
+        CS2.facilities.substation++;
+        CS2.gridCap += 120;
+        showToast('🔌 高圧変電所を建設しました（送電上限+120MW）');
+      } else if(type === 'shelter'){
+        CS2.facilities.shelter++;
+        showToast('🛡 大型災害シェルターを建設しました（災害被害を軽減）');
+      } else if(type === 'sig'){
+        CS2.facilities.signature++;
+        showToast('🏆 シグネチャービル「スカイタワー」が完成！都市全体の地価が大幅上昇します');
+      } else if(CS2.specCount[type] !== undefined){
+        CS2.specCount[type]++;
+        showToast('🌾 特化産業ハブを開発しました（サプライチェーン生産力アップ）');
+      }
+      place3DModel(type, totalIdx);
+      saveCS2();
+    }
+
+    // 7. 自然災害（3D竜巻・地震）の発生とアニメーション
+    function triggerRandomDisaster(){
+      if(!sceneRef || CS2.disaster) return;
+      if(Math.random() < 0.6){
+        const coneGeo = new THREE.ConeGeometry(1.8, 7.5, 16, 4, true);
+        const coneMat = new THREE.MeshBasicMaterial({ color: 0x66707a, transparent: true, opacity: 0.65, side: THREE.DoubleSide });
+        const mesh = new THREE.Mesh(coneGeo, coneMat);
+        mesh.rotation.x = Math.PI;
+        mesh.position.set(-14, 3.8, -14);
+        sceneRef.add(mesh);
+        CS2.disaster = { type: 'tornado', t: 0, maxT: 12, mesh, x: -14, z: -14 };
+        showToast('🌪 【緊急気象速報】大型の竜巻が発生！シェルターで被害を抑えます');
+      } else {
+        CS2.disaster = { type: 'quake', t: 0, maxT: 5, mesh: null };
+        showToast('🌋 【緊急地震速報】都市直下で地震が発生しました！');
+      }
+    }
+
+    let simTimer = 0;
+    const origRender2 = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      ensureScene(sc);
+      const dt = 0.016;
+      simTimer += dt;
+
+      if(CS2.disaster){
+        CS2.disaster.t += dt;
+        if(CS2.disaster.type === 'tornado' && CS2.disaster.mesh){
+          CS2.disaster.mesh.rotation.y += 0.25;
+          CS2.disaster.x += dt * 2.2;
+          CS2.disaster.z += dt * 1.9;
+          CS2.disaster.mesh.position.set(CS2.disaster.x, 3.8, CS2.disaster.z + Math.sin(CS2.disaster.t * 4) * 2);
+        } else if(CS2.disaster.type === 'quake' && cam){
+          cam.position.x += (Math.random() - 0.5) * 0.35;
+          cam.position.z += (Math.random() - 0.5) * 0.35;
+        }
+        if(CS2.disaster.t >= CS2.disaster.maxT){
+          if(CS2.disaster.mesh && sceneRef) sceneRef.remove(CS2.disaster.mesh);
+          CS2.disaster = null;
+          showToast('☀️ 災害が収束しました。都市の復旧が進んでいます');
+        }
+      }
+
+      if(simTimer >= 2.0){
+        simTimer = 0;
+        runPhase2Simulation(sc);
+      }
+
+      return origRender2.call(this, sc, cam);
+    };
+
+    function runPhase2Simulation(sc){
+      if(!sc) return;
+      const pop = getPopNum();
+      const budgetFactor = CS2.budgets.infra / 100;
+
+      // 下水・サプライチェーン・公害・地価の更新
+      CS2.sewage.gen = Math.max(5, Math.round(pop * 0.42));
+      CS2.sewage.cap = Math.round(CS2.facilities.sewagePlant * 80 * budgetFactor);
+      const sewageOverflow = Math.max(0, CS2.sewage.gen - CS2.sewage.cap);
+
+      const rawProd = (CS2.specCount.farm * 4 + CS2.specCount.forest * 4 + CS2.specCount.ore * 6 + CS2.specCount.oil * 8);
+      CS2.chain.raw = Math.min(200, CS2.chain.raw + rawProd);
+      const processed = Math.min(CS2.chain.raw, Math.max(4, Math.round(pop * 0.18)));
+      CS2.chain.raw -= processed;
+      CS2.chain.goods = Math.min(300, CS2.chain.goods + Math.round(processed * 1.4));
+      const consumed = Math.min(CS2.chain.goods, Math.max(2, Math.round(pop * 0.12)));
+      CS2.chain.goods -= consumed;
+      const exportedGoods = Math.floor(CS2.chain.goods * 0.35);
+      CS2.chain.goods -= exportedGoods;
+      CS2.chain.exported = exportedGoods * 12 + CS2.facilities.signature * 150;
+
+      const indPoll = (CS2.specCount.ore * 6 + CS2.specCount.oil * 9);
+      CS2.pollution.air = Math.min(100, Math.max(2, Math.round(pop * 0.05 + indPoll)));
+      CS2.pollution.ground = Math.min(100, Math.max(1, Math.round(indPoll * 1.2)));
+      CS2.pollution.water = Math.min(100, Math.round(sewageOverflow * 0.8));
+      CS2.pollution.noise = Math.min(100, Math.max(3, Math.round(pop * 0.08 - CS2.busLines * 4)));
+
+      const avgTax = (CS2.taxes.R + CS2.taxes.C + CS2.taxes.I + CS2.taxes.O) / 4;
+      const pollPenalty = (CS2.pollution.air + CS2.pollution.water + CS2.pollution.noise) * 0.25;
+      CS2.landValue = Math.max(10, Math.min(300, Math.round(
+        40 + (CS2.budgets.service - 100) * 0.3 + CS2.facilities.signature * 35 + CS2.busLines * 5 - pollPenalty - (avgTax - 10) * 2
+      )));
+
+      // 水質汚染による海面変色・建物5段階レベルアップ・廃墟化
+      let maxLv = 1;
+      let aband = 0;
+
+      sc.traverse(obj => {
+        if(!obj.isMesh) return;
+
+        if(obj.geometry && obj.geometry.type === 'PlaneGeometry' && obj.position.x < -20 && obj.material && obj.material.color){
+          if(CS2.pollution.water > 20){
+            obj.material.color.setRGB(0.32, 0.38, 0.25);
+          }
+        }
+
+        if(obj.material && obj.material.emissiveMap && obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y > 0.3){
+          if(!obj.userData.cs2BaseScaleY){
+            obj.userData.cs2BaseScaleY = obj.scale.y;
+            obj.userData.cs2Level = 1;
+            obj.userData.cs2OrigCol = obj.material.color.clone();
+          }
+
+          const shouldAbandon = (avgTax >= 17 || sewageOverflow > 35) && (obj.id % 7 === 0);
+          if(shouldAbandon){
+            obj.userData.cs2Abandoned = true;
+            obj.material.color.setHex(0x3a3532);
+            if(obj.material.emissiveIntensity !== undefined) obj.material.emissiveIntensity = 0.0;
+            aband++;
+          } else {
+            if(obj.userData.cs2Abandoned){
+              obj.userData.cs2Abandoned = false;
+              obj.material.color.copy(obj.userData.cs2OrigCol);
+              if(obj.material.emissiveIntensity !== undefined) obj.material.emissiveIntensity = 0.9;
+            }
+            const targetLv = Math.min(5, Math.max(1, 1 + Math.floor((CS2.landValue - 25) / 28) - (obj.id % 2)));
+            if(targetLv > obj.userData.cs2Level){
+              obj.userData.cs2Level = targetLv;
+              const mult = 1 + (targetLv - 1) * 0.22;
+              obj.scale.y = obj.userData.cs2BaseScaleY * mult;
+            }
+            if(obj.userData.cs2Level > maxLv) maxLv = obj.userData.cs2Level;
+          }
+        }
+      });
+
+      CS2.maxLevelReached = maxLv;
+      CS2.abandonedCount = aband;
+
+      if(cs2HudLine){
+        const swCol = sewageOverflow > 0 ? '#ff8a80' : '#7fe08a';
+        cs2HudLine.innerHTML = `
+          🚰下水:<b style="color:${swCol}">${CS2.sewage.gen}/${CS2.sewage.cap}</b> 
+          💎地価:<b>¥${CS2.landValue}万(Lv.${CS2.maxLevelReached})</b><br>
+          📦輸出:<b class="pos">+¥${CS2.chain.exported}</b> 
+          🌫公害:<b>気${CS2.pollution.air}%/水${CS2.pollution.water}%</b>
+          ${CS2.abandonedCount > 0 ? `<b class="neg"> 🏚廃墟:${CS2.abandonedCount}</b>` : ''}
+        `;
+      }
+    }
+  }
+})();
+</script>
+</body>
+</html>
 </body>
 </html>
