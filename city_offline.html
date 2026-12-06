@@ -1478,5 +1478,265 @@ window.__startGame = function(){
 };
 window.__boot();
 </script>
+  <!-- ... existing code ... -->
+<script>
+// === 第1工程：ビジュアル・交通・UI 大型強化プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase1Upgrade, 350);
+  });
+
+  function initPhase1Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    // 1. 部屋別ランダム点灯の窓テクスチャ生成（全窓一斉点灯を解消）
+    function makeRandomWindowEmissive(){
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 128;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, 128, 128);
+      const cols = 4, rows = 8, padX = 6, padY = 4;
+      const w = (128 - padX * (cols + 1)) / cols;
+      const h = (128 - padY * (rows + 1)) / rows;
+      const palette = ['#ffe39f', '#ffd27d', '#c8e8ff', '#fff4d2', '#ffb76b'];
+      for(let r = 0; r < rows; r++){
+        for(let cl = 0; cl < cols; cl++){
+          if(Math.random() < 0.62){
+            ctx.fillStyle = palette[Math.floor(Math.random() * palette.length)];
+            ctx.globalAlpha = 0.45 + Math.random() * 0.55;
+            const x = padX + cl * (w + padX), y = padY + r * (h + padY);
+            ctx.fillRect(x, y, w, h);
+            ctx.fillStyle = 'rgba(0,0,0,0.28)';
+            ctx.fillRect(x, y + h * 0.55, w, h * 0.45);
+          }
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    const winTexPool = [
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive(),
+      makeRandomWindowEmissive()
+    ];
+
+    // 2. 建物頭上の警告アイコン（⚡・💧・🔥）スプライト生成
+    function makeAlertSprite(emoji, bgColor){
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = bgColor;
+      ctx.beginPath(); ctx.arc(32, 32, 26, 0, Math.PI * 2); ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke();
+      ctx.font = '28px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(emoji, 32, 34);
+      return new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false });
+    }
+    const alertMats = {
+      pwr: makeAlertSprite('⚡', 'rgba(230,160,0,0.92)'),
+      wtr: makeAlertSprite('💧', 'rgba(30,136,229,0.92)'),
+      fire: makeAlertSprite('🔥', 'rgba(229,57,53,0.95)')
+    };
+
+    // 3. 四季＆ホワイトモデルビュー切り替えUIの追加
+    const topDiv = document.getElementById('top');
+    let seasonIdx = 0; // 0:春/夏, 1:秋(紅葉), 2:冬(積雪)
+    let whiteMode = false;
+    const seasonNames = ['🌿 春夏', '🍁 秋', '❄️ 冬'];
+    if(topDiv){
+      const ctrlBar = document.createElement('div');
+      ctrlBar.className = 'gl';
+      ctrlBar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      ctrlBar.innerHTML = `
+        <button id="btnSeason" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">${seasonNames[0]}</button>
+        <button id="btnWhite" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">🏢 白模型</button>
+      `;
+      topDiv.appendChild(ctrlBar);
+
+      document.getElementById('btnSeason').addEventListener('click', (e) => {
+        seasonIdx = (seasonIdx + 1) % 3;
+        e.target.textContent = seasonNames[seasonIdx];
+        applySeasonColors();
+      });
+      document.getElementById('btnWhite').addEventListener('click', (e) => {
+        whiteMode = !whiteMode;
+        e.target.style.color = whiteMode ? 'var(--acc)' : 'var(--fg)';
+        applyWhiteModelMode();
+      });
+    }
+
+    // ビューボタン連動で白模型モードを自動トグル
+    const viewBtn = document.getElementById('view');
+    if(viewBtn){
+      viewBtn.addEventListener('click', () => {
+        setTimeout(() => {
+          const panel = document.getElementById('panel');
+          const isViewOpen = panel && panel.classList.contains('show') && panel.textContent.includes('ビュー');
+          if(isViewOpen !== whiteMode){
+            whiteMode = isViewOpen;
+            const bw = document.getElementById('btnWhite');
+            if(bw) bw.style.color = whiteMode ? 'var(--acc)' : 'var(--fg)';
+            applyWhiteModelMode();
+          }
+        }, 50);
+      });
+    }
+
+    let gameScene = window.scene || null;
+    const origRender = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      if(!gameScene && sc && sc.isScene){
+        gameScene = sc;
+        setupSceneEnhancements(gameScene);
+      }
+      updateEnhancements(sc, cam);
+      return origRender.call(this, sc, cam);
+    };
+
+    let ghostMesh = null;
+    const enhancedMeshes = new WeakSet();
+    const treeMeshes = [];
+    const buildingMaterials = [];
+
+    function setupSceneEnhancements(sc){
+      const gGeo = new THREE.BoxGeometry(1.85, 0.15, 1.85);
+      const gMat = new THREE.MeshBasicMaterial({
+        color: 0x3ea6ff,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false
+      });
+      ghostMesh = new THREE.Mesh(gGeo, gMat);
+      ghostMesh.position.y = 0.12;
+      ghostMesh.visible = false;
+      sc.add(ghostMesh);
+    }
+
+    function applySeasonColors(){
+      if(!gameScene) return;
+      const leafColors = [
+        new THREE.Color(0x4caf50),
+        new THREE.Color(0xd96b27),
+        new THREE.Color(0xeef6fc)
+      ];
+      const groundColors = [
+        new THREE.Color(0x7cb342),
+        new THREE.Color(0x9e8c52),
+        new THREE.Color(0xdce7f0)
+      ];
+      treeMeshes.forEach(m => {
+        if(m.material && m.material.color){
+          m.material.color.copy(leafColors[seasonIdx]);
+        }
+      });
+      gameScene.traverse(obj => {
+        if(obj.isMesh && obj.geometry && obj.geometry.type === 'PlaneGeometry' && obj.scale.x >= 1){
+          if(obj.material && obj.material.color && obj.position.y <= 0.02 && !obj.material.transparent){
+            if(!obj.userData.origGroundCol) obj.userData.origGroundCol = obj.material.color.clone();
+            obj.material.color.copy(seasonIdx === 0 ? obj.userData.origGroundCol : groundColors[seasonIdx]);
+          }
+        }
+      });
+    }
+
+    function applyWhiteModelMode(){
+      buildingMaterials.forEach(item => {
+        if(!item.mat) return;
+        if(whiteMode){
+          item.mat.color.setHex(0xf2f5f8);
+          if(item.mat.emissiveIntensity !== undefined) item.mat.emissiveIntensity = 0.05;
+        } else {
+          item.mat.color.copy(item.origColor);
+          if(item.mat.emissiveMap) item.mat.emissiveIntensity = 0.95;
+        }
+      });
+    }
+
+    let tickCount = 0;
+    function updateEnhancements(sc, cam){
+      if(!sc) return;
+      tickCount++;
+      const t = performance.now() * 0.001;
+
+      const activeModeBtn = document.querySelector('#bar button.on');
+      const mode = activeModeBtn ? activeModeBtn.dataset.mode : 'pan';
+      if(ghostMesh){
+        ghostMesh.visible = (mode === 'road' || mode === 'zone' || mode === 'fac' || mode === 'bull');
+        if(ghostMesh.visible){
+          ghostMesh.material.color.setHex(mode === 'bull' ? 0xff5252 : 0x3ea6ff);
+          ghostMesh.scale.y = 0.8 + Math.sin(t * 6) * 0.2;
+        }
+      }
+
+      const isRaining = document.getElementById('clock') && document.getElementById('clock').textContent.includes('☔');
+      const pwrText = document.getElementById('pwr') ? document.getElementById('pwr').textContent : '';
+      const wtrText = document.getElementById('wtr') ? document.getElementById('wtr').textContent : '';
+      const isPowerShort = pwrText.includes('不足') || pwrText.includes('-');
+      const isWaterShort = wtrText.includes('不足') || wtrText.includes('-');
+
+      if(tickCount % 15 === 0){
+        sc.traverse(obj => {
+          if(!obj.isMesh || enhancedMeshes.has(obj)) return;
+          enhancedMeshes.add(obj);
+
+          if(obj.material && obj.material.emissiveMap){
+            obj.material.emissiveMap = winTexPool[obj.id % winTexPool.length];
+            obj.material.needsUpdate = true;
+            buildingMaterials.push({ mat: obj.material, origColor: obj.material.color.clone() });
+
+            if(obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y > 0.4){
+              const alertSp = new THREE.Sprite(alertMats.pwr);
+              alertSp.scale.set(0.9, 0.9, 1);
+              alertSp.position.set(0, 2.2, 0);
+              alertSp.visible = false;
+              alertSp.name = 'cs2_alert';
+              obj.add(alertSp);
+            }
+          }
+
+          if(obj.geometry && (obj.geometry.type === 'ConeGeometry' || obj.geometry.type === 'DodecahedronGeometry')){
+            if(obj.material && obj.material.color && obj.material.color.g > obj.material.color.r * 1.15){
+              treeMeshes.push(obj);
+            }
+          }
+
+          if(obj.material && obj.material.roughness !== undefined){
+            obj.userData.baseRoughness = obj.material.roughness;
+          }
+        });
+      }
+
+      treeMeshes.forEach((tr, i) => {
+        tr.rotation.z = Math.sin(t * 2.2 + i * 0.7) * 0.035;
+        tr.rotation.x = Math.cos(t * 1.8 + i * 0.5) * 0.025;
+      });
+
+      if(tickCount % 30 === 0){
+        sc.traverse(obj => {
+          if(obj.isMesh && obj.material && obj.userData.baseRoughness !== undefined){
+            obj.material.roughness = isRaining ? Math.max(0.12, obj.userData.baseRoughness * 0.25) : obj.userData.baseRoughness;
+          }
+          if(obj.name === 'cs2_alert'){
+            if(isPowerShort){
+              obj.material = alertMats.pwr;
+              obj.visible = (obj.parent.id % 5 === 0);
+            } else if(isWaterShort){
+              obj.material = alertMats.wtr;
+              obj.visible = (obj.parent.id % 5 === 1);
+            } else {
+              obj.visible = false;
+            }
+          }
+        });
+      }
+    }
+  }
+})();
+</script>
 </body>
 </html>
