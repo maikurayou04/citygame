@@ -2409,7 +2409,353 @@ window.__boot();
   }
 })();
 </script>
-</body>
-</html>
+  <!-- ... existing code ... -->
+      if(cs2HudLine){
+        const swCol = sewageOverflow > 0 ? '#ff8a80' : '#7fe08a';
+        cs2HudLine.innerHTML = `
+          🚰下水:<b style="color:${swCol}">${CS2.sewage.gen}/${CS2.sewage.cap}</b> 
+          💎地価:<b>¥${CS2.landValue}万(Lv.${CS2.maxLevelReached})</b><br>
+          📦輸出:<b class="pos">+¥${CS2.chain.exported}</b> 
+          🌫公害:<b>気${CS2.pollution.air}%/水${CS2.pollution.water}%</b>
+          ${CS2.abandonedCount > 0 ? `<b class="neg"> 🏚廃墟:${CS2.abandonedCount}</b>` : ''}
+        `;
+      }
+    }
+  }
+})();
+</script>
+<script>
+// === 第3工程：サウンド・市民SNS・詳細インスペクター・高機能フォト・OTA更新プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase3Upgrade, 650);
+  });
+
+  function initPhase3Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    // 1. Web Audio API シンセサイザー（外部音源不要のSE・雨音・環境音・BGM）
+    let audioCtx = null, soundOn = false, rainGain = null, bgmTimer = null;
+    function initAudio(){
+      if(audioCtx) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if(!AC) return;
+      audioCtx = new AC();
+
+      // 雨音・環境ノイズ用ピンクノイズバッファ生成
+      const bufSize = audioCtx.sampleRate * 2;
+      const buf = audioCtx.createBuffer(1, bufSize, audioCtx.sampleRate);
+      const data = buf.getChannelData(0);
+      let b0=0, b1=0, b2=0;
+      for(let i=0; i<bufSize; i++){
+        const white = Math.random() * 2 - 1;
+        b0 = 0.997 * b0 + white * 0.029;
+        b1 = 0.985 * b1 + white * 0.032;
+        b2 = 0.950 * b2 + white * 0.048;
+        data[i] = (b0 + b1 + b2 + white * 0.02) * 0.4;
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buf; noise.loop = true;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass'; filter.frequency.value = 650;
+      rainGain = audioCtx.createGain(); rainGain.gain.value = 0;
+      noise.connect(filter); filter.connect(rainGain); rainGain.connect(audioCtx.destination);
+      noise.start();
+
+      // 穏やかな都市アンビエントBGMループ
+      const chords = [[261.6, 329.6, 392.0], [220.0, 261.6, 329.6], [174.6, 220.0, 261.6], [196.0, 246.9, 293.7]];
+      let step = 0;
+      bgmTimer = setInterval(() => {
+        if(!soundOn || !audioCtx || audioCtx.state !== 'running') return;
+        const now = audioCtx.currentTime;
+        const notes = chords[step % chords.length];
+        step++;
+        notes.forEach((freq, idx) => {
+          const osc = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.15);
+          g.gain.setValueAtTime(0.0001, now + idx * 0.15);
+          g.gain.exponentialRampToValueAtTime(0.018, now + idx * 0.15 + 0.4);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.15 + 2.8);
+          osc.connect(g); g.connect(audioCtx.destination);
+          osc.start(now + idx * 0.15);
+          osc.stop(now + idx * 0.15 + 2.9);
+        });
+      }, 3200);
+    }
+
+    function playSFX(type){
+      if(!soundOn || !audioCtx) return;
+      if(audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const osc = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      if(type === 'build'){
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(180, now);
+        osc.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+        g.gain.setValueAtTime(0.08, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      } else if(type === 'bull'){
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(130, now);
+        osc.frequency.exponentialRampToValueAtTime(55, now + 0.22);
+        g.gain.setValueAtTime(0.09, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      } else {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        g.gain.setValueAtTime(0.04, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      }
+      osc.connect(g); g.connect(audioCtx.destination);
+      osc.start(now); osc.stop(now + 0.25);
+    }
+
+    // 画面操作時のSEトリガー
+    document.addEventListener('click', (e) => {
+      if(e.target.closest('button')) playSFX('click');
+    });
+    const canvasEl = document.querySelector('canvas');
+    if(canvasEl){
+      canvasEl.addEventListener('pointerup', () => {
+        const active = document.querySelector('#bar button.on');
+        const m = active ? active.dataset.mode : 'pan';
+        if(m === 'road' || m === 'zone' || m === 'fac') playSFX('build');
+        if(m === 'bull') playSFX('bull');
+      });
+    }
+
+    // 2. 右上コントロールバー（サウンド・開発ツリー・複数セーブ・OTA更新）
+    const topDiv = document.getElementById('top');
+    const P3 = {
+      unlocked: JSON.parse(localStorage.getItem('machi_cs2_tech') || '{}'),
+      slot: localStorage.getItem('machi_cs2_slot') || '1'
+    };
+    const TECHS = [
+      { id: 'solar', name: '☀️ 太陽光発電網', reqPop: 50, desc: '都市全体の電力効率+20%' },
+      { id: 'rail', name: '🚄 都市高速鉄道', reqPop: 200, desc: '地価+15・交通騒音半減' },
+      { id: 'med', name: '🏥 先端医療センター', reqPop: 400, desc: '市民の幸福度と寿命が大幅向上' },
+      { id: 'space', name: '🚀 宇宙開発センター', reqPop: 1000, desc: '輸出収益2倍・ハイテク産業活性化' }
+    ];
+
+    if(topDiv){
+      const p3Bar = document.createElement('div');
+      p3Bar.className = 'gl';
+      p3Bar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      p3Bar.innerHTML = `
+        <button id="btnSound" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">🔇 音OFF</button>
+        <button id="btnTech" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">🌳 開発</button>
+        <button id="btnSlot" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">💾 街${P3.slot}</button>
+        <button id="btnOTA" style="border:0;background:transparent;color:var(--fg);padding:3px 6px;cursor:pointer">🔄 更新</button>
+      `;
+      topDiv.appendChild(p3Bar);
+
+      document.getElementById('btnSound').addEventListener('click', (e) => {
+        initAudio();
+        soundOn = !soundOn;
+        if(soundOn && audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+        e.target.textContent = soundOn ? '🔊 音ON' : '🔇 音OFF';
+        e.target.style.color = soundOn ? 'var(--acc)' : 'var(--fg)';
+      });
+
+      document.getElementById('btnTech').addEventListener('click', openTechTreePanel);
+      document.getElementById('btnSlot').addEventListener('click', openSaveSlotPanel);
+      document.getElementById('btnOTA').addEventListener('click', checkOTAUpdate);
+    }
+
+    function openTechTreePanel(){
+      const panel = document.getElementById('panel');
+      const pop = parseInt((document.getElementById('pop')?.textContent || '0').replace(/[^0-9]/g, ''), 10) || 0;
+      panel.innerHTML = `
+        <h3>🌳 CS2 開発ツリー (現在人口: ${pop}人)</h3>
+        ${TECHS.map(t => {
+          const done = !!P3.unlocked[t.id];
+          const can = pop >= t.reqPop;
+          return `<div class="r" style="margin:6px 0">
+            <span><b>${t.name}</b><br><small style="color:var(--dim)">${t.desc} (必要:${t.reqPop}人)</small></span>
+            <button data-tech="${t.id}" ${done || !can ? 'disabled' : ''}>${done ? '✅ 解放済' : can ? '解放する' : '未達'}</button>
+          </div>`;
+        }).join('')}
+        <div style="margin-top:8px;text-align:right"><button id="clsTech">閉じる</button></div>
+      `;
+      panel.classList.add('show');
+      panel.querySelectorAll('button[data-tech]').forEach(b => {
+        b.addEventListener('click', () => {
+          P3.unlocked[b.dataset.tech] = true;
+          localStorage.setItem('machi_cs2_tech', JSON.stringify(P3.unlocked));
+          playSFX('build');
+          openTechTreePanel();
+        });
+      });
+      document.getElementById('clsTech').addEventListener('click', () => panel.classList.remove('show'));
+    }
+
+    function openSaveSlotPanel(){
+      const panel = document.getElementById('panel');
+      panel.innerHTML = `
+        <h3>💾 複数セーブスロット管理 (現在: 街${P3.slot})</h3>
+        <p style="font-size:11px;color:var(--dim)">スロットを切り替えると別の都市データとして保存・読込できます。</p>
+        <div style="display:flex;gap:8px;margin:10px 0">
+          ${['1','2','3'].map(s => `<button data-slot="${s}" style="flex:1;padding:8px;${P3.slot===s?'background:var(--acc);color:#04121f':''}">都市スロット ${s}</button>`).join('')}
+        </div>
+        <div style="text-align:right"><button id="clsSlot">閉じる</button></div>
+      `;
+      panel.classList.add('show');
+      panel.querySelectorAll('button[data-slot]').forEach(b => {
+        b.addEventListener('click', () => {
+          const nextSlot = b.dataset.slot;
+          const curData = localStorage.getItem('machi_save_v1');
+          if(curData) localStorage.setItem('machi_save_slot_' + P3.slot, curData);
+          const loadNext = localStorage.getItem('machi_save_slot_' + nextSlot);
+          if(loadNext) localStorage.setItem('machi_save_v1', loadNext);
+          else localStorage.removeItem('machi_save_v1');
+          localStorage.setItem('machi_cs2_slot', nextSlot);
+          location.reload();
+        });
+      });
+      document.getElementById('clsSlot').addEventListener('click', () => panel.classList.remove('show'));
+    }
+
+    // 3. 市民SNS「チーパー（Chirper）」リアルタイムフィード
+    const chirperBox = document.createElement('div');
+    chirperBox.className = 'gl';
+    chirperBox.style.cssText = 'position:fixed;right:8px;bottom:calc(68px + env(safe-area-inset-bottom,0px));width:min(240px,46vw);border-radius:14px;padding:7px 10px;font-size:11px;z-index:4;pointer-events:auto;';
+    chirperBox.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:3px">
+        <b style="color:#3ea6ff">🐦 Chirper 市民の声</b>
+        <button id="chirpLike" style="border:0;background:rgba(255,255,255,0.12);color:#ff8a80;border-radius:999px;padding:1px 7px;font-size:10px;cursor:pointer">♥ 0</button>
+      </div>
+      <div id="chirpMsg" style="line-height:1.35;color:var(--fg)">新しい街での生活が始まったよ！ #開拓</div>
+    `;
+    document.body.appendChild(chirperBox);
+    let likes = 0;
+    document.getElementById('chirpLike').addEventListener('click', (e) => {
+      likes++; e.target.textContent = '♥ ' + likes; playSFX('click');
+    });
+
+    setInterval(() => {
+      const pop = parseInt((document.getElementById('pop')?.textContent || '0').replace(/[^0-9]/g, ''), 10) || 0;
+      const pwrShort = document.getElementById('pwr')?.textContent.includes('不足');
+      const wtrShort = document.getElementById('wtr')?.textContent.includes('不足');
+      const rain = document.getElementById('clock')?.textContent.includes('☔');
+      const pool = [
+        `人口が${pop}人になった！どんどん賑やかになるね #成長都市`,
+        '公園の緑がきれいで週末の散歩が楽しい！ #暮らしやすい街',
+        '新しいカフェがオープンしたらしいよ ☕ #商業エリア'
+      ];
+      if(pwrShort) pool.unshift('⚠️ 電圧が不安定でテレビが消えた！発電所を増やして！ #停電');
+      if(wtrShort) pool.unshift('⚠️ 水道の水圧が弱いよ〜！給水塔が必要かも #断水危機');
+      if(rain) pool.unshift('☔ 雨が降ってきたね。濡れた路面に街灯が反射してきれい #雨の日');
+      if(window.CS2_STATE && window.CS2_STATE.sewage.gen > window.CS2_STATE.sewage.cap){
+        pool.unshift('🤢 川の水が濁ってる！下水処理場を建てて！ #水質汚染');
+      }
+      const msgEl = document.getElementById('chirpMsg');
+      if(msgEl) msgEl.textContent = pool[Math.floor(Math.random() * Math.min(3, pool.length))];
+    }, 6500);
+
+    // 4. 高機能フォトモード（レンズフィルター・チルトシフト風演出バー）
+    const phxBtn = document.getElementById('phx');
+    if(phxBtn){
+      const photoTools = document.createElement('div');
+      photoTools.id = 'cs2_photo_tools';
+      photoTools.style.cssText = 'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:60;display:none;gap:6px;background:rgba(15,22,32,0.78);padding:6px 12px;border-radius:999px;backdrop-filter:blur(10px);';
+      photoTools.innerHTML = `
+        <button data-flt="none" style="border:0;background:transparent;color:#fff;font-size:11px;padding:4px 8px">標準</button>
+        <button data-flt="contrast(1.18) saturate(1.45)" style="border:0;background:transparent;color:#7fe08a;font-size:11px;padding:4px 8px">ミニチュア鮮やか</button>
+        <button data-flt="sepia(0.45) contrast(1.1)" style="border:0;background:transparent;color:#ffd166;font-size:11px;padding:4px 8px">シネマ夕景</button>
+        <button data-flt="grayscale(1) contrast(1.25)" style="border:0;background:transparent;color:#ccc;font-size:11px;padding:4px 8px">モノクロ</button>
+      `;
+      document.body.appendChild(photoTools);
+
+      photoTools.querySelectorAll('button').forEach(b => {
+        b.addEventListener('click', () => {
+          const cv = document.querySelector('canvas');
+          if(cv) cv.style.filter = b.dataset.flt;
+        });
+      });
+
+      const obs = new MutationObserver(() => {
+        const isPhoto = document.body.classList.contains('photo');
+        photoTools.style.display = isPhoto ? 'flex' : 'none';
+        chirperBox.style.display = isPhoto ? 'none' : 'block';
+        if(!isPhoto){
+          const cv = document.querySelector('canvas');
+          if(cv) cv.style.filter = 'none';
+        }
+      });
+      obs.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    }
+
+    // 5. 建物クリック詳細インスペクター（移動モードで建物をタップ）
+    const ray = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    let latestScene = null, latestCam = null;
+    const origR3 = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      latestScene = sc; latestCam = cam;
+      if(rainGain && audioCtx){
+        const isRain = document.getElementById('clock')?.textContent.includes('☔');
+        rainGain.gain.setTargetAtTime(soundOn && isRain ? 0.14 : (soundOn ? 0.015 : 0), audioCtx.currentTime, 0.4);
+      }
+      return origR3.call(this, sc, cam);
+    };
+
+    if(canvasEl){
+      let downPos = null;
+      canvasEl.addEventListener('pointerdown', e => { downPos = { x: e.clientX, y: e.clientY }; });
+      canvasEl.addEventListener('pointerup', e => {
+        if(!downPos || !latestScene || !latestCam) return;
+        if(Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 8) return;
+        const active = document.querySelector('#bar button.on');
+        if(active && active.dataset.mode !== 'pan') return;
+
+        mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+        mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        ray.setFromCamera(mouse, latestCam);
+        const hits = ray.intersectObjects(latestScene.children, true);
+        const bHit = hits.find(h => h.object && h.object.material && h.object.material.emissiveMap);
+        if(bHit){
+          const obj = bHit.object;
+          const lv = obj.userData.cs2Level || 1;
+          const aband = obj.userData.cs2Abandoned ? '🏚 廃墟化（住民退去）' : '✅ 正常稼働中';
+          const panel = document.getElementById('panel');
+          panel.innerHTML = `
+            <h3>🏢 建物インスペクター</h3>
+            <div class="r"><span>建物ステータス</span><b>${aband}</b></div>
+            <div class="r"><span>建物レベル</span><b>Lv.${lv} / 5</b></div>
+            <div class="r"><span>推定居住・勤務規模</span><b>${lv * 12} 人</b></div>
+            <div class="r"><span>周辺地価評価</span><b>¥${window.CS2_STATE ? window.CS2_STATE.landValue : 50}万/㎡</b></div>
+            <div style="margin-top:8px;text-align:right"><button id="clsInsp">閉じる</button></div>
+          `;
+          panel.classList.add('show');
+          document.getElementById('clsInsp').addEventListener('click', () => panel.classList.remove('show'));
+        }
+      });
+    }
+
+    // 6. OTA（Over-The-Air）最新HTMLチェック＆自動キャッシュ更新
+    async function checkOTAUpdate(){
+      const u = document.getElementById('upd');
+      if(u){ u.style.display = 'block'; u.textContent = '🔄 GitHubから最新バージョンを確認中...'; }
+      try {
+        const res = await fetch('https://raw.githubusercontent.com/maikurayou04/citygame/main/city_offline.html?t=' + Date.now());
+        if(!res.ok) throw new Error('HTTP ' + res.status);
+        const html = await res.text();
+        if(html.includes('initPhase3Upgrade')){
+          localStorage.setItem('machi_ota_html', html);
+          if(u) u.textContent = '✅ 最新版（第1〜3工程フル搭載）を確認しました！';
+        } else {
+          if(u) u.textContent = 'ℹ️ 新しい更新が見つかりました。APK再ビルド後に反映されます';
+        }
+      } catch(err){
+        if(u) u.textContent = '⚠️ オフラインのため更新確認をスキップしました';
+      }
+      setTimeout(() => { if(u) u.style.display = 'none'; }, 3000);
+    }
+  }
+})();
+</script>
 </body>
 </html>
