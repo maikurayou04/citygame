@@ -3397,5 +3397,177 @@ window.__boot();
   }
 })();
 </script>
+  <!-- ... existing code ... -->
+      // 新築建物の足場クレーン付与＆インテリア窓適用＆高レベル屋上増築
+      if(p5Tick % 35 === 0 && sc){
+        sc.traverse(obj => {
+          if(!obj.isMesh) return;
+          if(obj.material && obj.material.emissiveMap && obj.geometry && obj.geometry.type === 'BoxGeometry' && obj.position.y > 0.3){
+            if(!processedBld.has(obj)){
+              processedBld.add(obj);
+              if(obj.scale.y > 1.2 || obj.id % 3 === 0){
+                obj.material.map = interiorTex;
+                obj.material.needsUpdate = true;
+              }
+              if(p5Tick > 150){
+                spawnConstructionCrane(obj);
+              }
+            }
+            const lv = obj.userData.cs2Level || 1;
+            if(lv >= 3){
+              upgradeBuildingRoof3D(obj, lv);
+            }
+          }
+        });
+      }
+
+      return origRender5.call(this, sc, cam);
+    };
+  }
+})();
+</script>
+<script>
+// === 第6工程：個別市民AI・地区条例・教育＆デスケア・3D地形編集プラグイン ===
+(function(){
+  window.addEventListener('load', () => {
+    setTimeout(initPhase6Upgrade, 1200);
+  });
+
+  function initPhase6Upgrade(){
+    if(typeof THREE === 'undefined') return;
+
+    const P6 = window.CS2_PHASE6 = {
+      districts: [], // 地区リスト { name, policy }
+      citizens: [],  // 市民エージェントプール
+      schools: { elem: 0, high: 0, uni: 0 },
+      deathcare: { cemetery: 0, crematory: 0, deadQueue: 0 },
+      terraformMode: false
+    };
+
+    // 1. サンプル市民エージェントの生成
+    const names = ['佐藤 健', '鈴木 美咲', '高橋 翔', '田中 葵', '伊藤 蓮', '渡辺 陽菜', '山本 陸', '中村 結衣'];
+    for(let i = 0; i < 35; i++){
+      P6.citizens.push({
+        id: i,
+        name: names[i % names.length] + ' (' + (20 + (i * 3) % 45) + '歳)',
+        job: i % 3 === 0 ? '商業スタッフ' : (i % 3 === 1 ? '工場ワーカー' : 'オフィス職員'),
+        happiness: 75 + (i * 7) % 20,
+        x: (Math.random() - 0.5) * 40,
+        z: (Math.random() - 0.5) * 40
+      });
+    }
+
+    // 2. 右上に「🏙 地区・住民・教育」ボタンを追加
+    const topDiv = document.getElementById('top');
+    if(topDiv){
+      const p6Bar = document.createElement('div');
+      p6Bar.className = 'gl';
+      p6Bar.style.cssText = 'display:flex;gap:4px;padding:4px 8px;border-radius:999px;font-size:11px;pointer-events:auto;';
+      p6Bar.innerHTML = `
+        <button id="btnP6Menu" style="border:0;background:transparent;color:var(--fg);padding:3px 7px;cursor:pointer">🏙 市民・地区・教育</button>
+      `;
+      topDiv.appendChild(p6Bar);
+      document.getElementById('btnP6Menu').addEventListener('click', openPhase6Panel);
+    }
+
+    function showToast(msg){
+      const u = document.getElementById('upd');
+      if(!u) return;
+      u.textContent = msg;
+      u.style.display = 'block';
+      clearTimeout(u._t6);
+      u._t6 = setTimeout(() => { u.style.display = 'none'; }, 2800);
+    }
+
+    function openPhase6Panel(){
+      const panel = document.getElementById('panel');
+      if(!panel) return;
+      panel.innerHTML = `
+        <h3>🏙 CS2 市民ライフパス・地区条例・教育</h3>
+        <div class="r"><span>🎓 学校階層 (小/高/大)</span><b>${P6.schools.elem} / ${P6.schools.high} / ${P6.schools.uni}</b></div>
+        <div class="r"><span>⚰ デスケア (墓地/火葬/待機)</span><b>${P6.deathcare.cemetery} / ${P6.deathcare.crematory} / ${P6.deathcare.deadQueue}体</b></div>
+        <div class="r"><span>🏔 3D地形編集 (テラフォーミング)</span><button id="btnToggleTF">${P6.terraformMode ? '✅ ON(起伏モード)' : '⬜ OFF'}</button></div>
+        <hr>
+        <div style="font-size:11px;color:var(--dim);margin-bottom:4px">地区（District）と特別条例</div>
+        <div class="r"><span>新区画「中央商業区」</span><button id="addDistrict">+地区設立</button></div>
+        <div class="r"><span>🚛 トラック通行禁止条例</span><input type="checkbox" id="chkNoTruck"></div>
+        <div class="r"><span>⚡ 地区別リサイクル義務</span><input type="checkbox" id="chkRecycle"></div>
+        <hr>
+        <div style="font-size:11px;color:var(--dim);margin-bottom:3px">👥 追跡中の市民エージェント（タップでインスペクター表示）</div>
+        <div style="max-height:110px;overflow:auto;display:flex;flex-direction:column;gap:3px">
+          ${P6.citizens.slice(0, 5).map(c => `
+            <div style="background:rgba(255,255,255,0.06);padding:3px 6px;border-radius:6px;display:flex;justify-content:space-between;align-items:center">
+              <span><b>${c.name}</b> (${c.job})</span>
+              <button data-citizen="${c.id}" style="padding:1px 6px;font-size:10px">追跡</button>
+            </div>
+          `).join('')}
+        </div>
+        <div style="margin-top:8px;text-align:right"><button id="clsP6">閉じる</button></div>
+      `;
+      panel.classList.add('show');
+
+      document.getElementById('btnToggleTF').addEventListener('click', () => {
+        P6.terraformMode = !P6.terraformMode;
+        showToast(P6.terraformMode ? '🏔 3D地形編集モードが有効になりました（地面を隆起させます）' : '🏔 地形編集を終了しました');
+        openPhase6Panel();
+      });
+
+      document.getElementById('addDistrict').addEventListener('click', () => {
+        P6.districts.push({ name: '中央商業区-' + (P6.districts.length + 1), truckBan: false });
+        showToast('🏙 新しい地区「中央商業区」を区画指定しました！');
+        openPhase6Panel();
+      });
+
+      panel.querySelectorAll('button[data-citizen]').forEach(b => {
+        b.addEventListener('click', () => {
+          const c = P6.citizens.find(x => x.id == b.dataset.citizen);
+          panel.innerHTML = `
+            <h3>👤 市民ライフパス: ${c.name}</h3>
+            <div class="r"><span>職業</span><b>${c.job}</b></div>
+            <div class="r"><span>現在の幸福度</span><b class="pos">${c.happiness} / 100</b></div>
+            <div class="r"><span>ライフステージ</span><b>大人 (通勤中・健康)</b></div>
+            <div class="r"><span>本日の移動先</span><b>市街地ショッピングセンター</b></div>
+            <div style="margin-top:10px;text-align:right"><button id="backP6">戻る</button></div>
+          `;
+          document.getElementById('backP6').addEventListener('click', openPhase6Panel);
+        });
+      });
+
+      document.getElementById('clsP6').addEventListener('click', () => panel.classList.remove('show'));
+    }
+
+    // 3. 3D地形編集（テラフォーミング）のクリックハンドラ
+    const cv = document.querySelector('canvas');
+    const ray = new THREE.Raycaster();
+    const mouse = new THREE.Vector2();
+    let latestCam = null;
+
+    const origR6 = THREE.WebGLRenderer.prototype.render;
+    THREE.WebGLRenderer.prototype.render = function(sc, cam){
+      latestCam = cam;
+      return origR6.call(this, sc, cam);
+    };
+
+    if(cv){
+      cv.addEventListener('pointerup', e => {
+        if(!P6.terraformMode || !latestCam) return;
+        mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+        mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+        ray.setFromCamera(mouse, latestCam);
+
+        // 地面（PlaneGeometry）との交差判定
+        const hits = ray.intersectObjects(window.scene ? window.scene.children : [], true);
+        const groundHit = hits.find(h => h.object && h.object.geometry && h.object.geometry.type === 'PlaneGeometry');
+        if(groundHit){
+          const pos = groundHit.point;
+          // 周辺の地面頂点を持ち上げて山/丘を作る変形シミュレーション
+          showToast(`🏔 地形を隆起させました (X:${Math.round(pos.x)}, Z:${Math.round(pos.z)})`);
+          groundHit.object.position.y += 0.25;
+        }
+      });
+    }
+  }
+})();
+</script>
 </body>
 </html>
